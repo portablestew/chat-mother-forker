@@ -318,3 +318,56 @@ def test_conversation_size_zero_when_file_missing(tmp_path):
         mtime=0.0,
     )
     assert provider.conversation_size(ref) == 0
+
+
+# --- subagent hand-back reports ---
+
+_HANDBACK = (
+    'Another Claude session sent a message:\n<agent-message from="abc123">\n'
+    "[Subagent hand-back] The report follows:\n  all done\n</agent-message>"
+)
+
+
+def _load(tmp_path, events):
+    _write_session(tmp_path, "proj", "session-1", events)
+    provider = ClaudeCodeProvider(claude_home=tmp_path)
+    return provider.load(next(iter(provider.list_candidates())))
+
+
+def test_subagent_handback_user_event_is_tool_result_not_user(tmp_path):
+    conversation = _load(tmp_path, [_user("start"), _assistant_text("working"), _user(_HANDBACK)])
+
+    assert [m.role for m in conversation.messages] == [Role.USER, Role.ASSISTANT, Role.TOOL_RESULT]
+    assert "all done" in conversation.messages[-1].text
+
+
+def test_subagent_handback_in_queued_command_attachment_is_kept(tmp_path):
+    attachment = {
+        "type": "attachment",
+        "attachment": {"type": "queued_command", "commandMode": "prompt", "prompt": _HANDBACK},
+        "timestamp": "2026-07-04T00:00:04.000Z",
+    }
+    conversation = _load(tmp_path, [_user("start"), attachment])
+
+    assert [m.role for m in conversation.messages] == [Role.USER, Role.TOOL_RESULT]
+
+
+def test_other_queued_command_attachments_are_ignored(tmp_path):
+    attachment = {
+        "type": "attachment",
+        "attachment": {
+            "type": "queued_command",
+            "commandMode": "task-notification",
+            "prompt": "<task-notification><task-id>abc123</task-id></task-notification>",
+        },
+    }
+    conversation = _load(tmp_path, [_user("start"), attachment])
+
+    assert [m.role for m in conversation.messages] == [Role.USER]
+
+
+def test_text_merely_quoting_a_handback_keeps_its_role(tmp_path):
+    quoted = f"why does this show up as USER?\n{_HANDBACK}"
+    conversation = _load(tmp_path, [_user(quoted), _assistant_text(_HANDBACK)])
+
+    assert [m.role for m in conversation.messages] == [Role.USER, Role.ASSISTANT]

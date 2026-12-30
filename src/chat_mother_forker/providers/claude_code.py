@@ -45,6 +45,28 @@ from chat_mother_forker.providers.base import ChatProvider
 
 _JSONL_SUFFIX = ".jsonl"
 
+# A subagent's final report is delivered to the parent as an
+# `<agent-message from="<agentId>">[Subagent hand-back]...` text, either as a
+# user-role event or (when it lands mid-turn) inside a `queued_command`
+# attachment. It is model output, not something the user said, so it is
+# classified as a TOOL_RESULT rather than USER. Only a message that *starts*
+# with one of these counts: real prompts may quote a hand-back further down.
+_AGENT_MESSAGE_PREFIXES = (
+    '<agent-message from="',
+    'Another Claude session sent a message:\n<agent-message from="',
+)
+
+
+def _is_agent_message(text: str) -> bool:
+    return text.startswith(_AGENT_MESSAGE_PREFIXES)
+
+
+def _text_message(role_str: str, text: str, timestamp: Optional[str]) -> Message:
+    if role_str == "user" and _is_agent_message(text):
+        return Message(role=Role.TOOL_RESULT, text=text, timestamp=timestamp)
+    role = Role.USER if role_str == "user" else Role.ASSISTANT
+    return Message(role=role, text=text, timestamp=timestamp)
+
 
 def _unwrap_structured_result(text: str) -> str:
     """Normalize FastMCP's structured-content wrapper on MCP tool results.
@@ -161,6 +183,17 @@ class ClaudeCodeProvider(ChatProvider):
     def _to_messages(event: dict) -> list[Message]:
         """Convert one JSONL event into zero or more Message objects."""
         event_type = event.get("type")
+        if event_type == "attachment":
+            attachment = event.get("attachment")
+            prompt = attachment.get("prompt") if isinstance(attachment, dict) else None
+            if (
+                isinstance(attachment, dict)
+                and attachment.get("type") == "queued_command"
+                and isinstance(prompt, str)
+                and _is_agent_message(prompt)
+            ):
+                return [_text_message("user", prompt, event.get("timestamp"))]
+            return []
         if event_type not in ("user", "assistant"):
             return []
 
@@ -177,8 +210,7 @@ class ClaudeCodeProvider(ChatProvider):
         # Simple string content
         if isinstance(content, str):
             if content.strip():
-                role = Role.USER if role_str == "user" else Role.ASSISTANT
-                results.append(Message(role=role, text=content, timestamp=timestamp))
+                results.append(_text_message(role_str, content, timestamp))
             return results
 
         # Content block array
@@ -194,8 +226,7 @@ class ClaudeCodeProvider(ChatProvider):
             if block_type == "text":
                 text = block.get("text", "")
                 if text.strip():
-                    role = Role.USER if role_str == "user" else Role.ASSISTANT
-                    results.append(Message(role=role, text=text, timestamp=timestamp))
+                    results.append(_text_message(role_str, text, timestamp))
 
             elif block_type == "tool_use":
                 tool_name = block.get("name", "tool")
